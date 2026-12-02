@@ -301,12 +301,13 @@ class SigGen():
         except Exception as e:
             print(f"Signal generator connection failed on {self.ip}: {e}")
             
+        self.bnc_vrms = float(settings.get('siggen_bnc_vrms', 0.35))
         self.init_settings()
             
     def init_settings(self):
         '''Set initial settings'''
         
-        self.write("ENBL 0")            # BNC output off
+        self.enable_bnc()               # BNC output on, reference for the discharge lock-in
         #self.tn.write(bytes(f"AMPR 0.1 Vpp\r", 'ascii'))      # N output to 0.1 Vpp
         #self.tn.write(bytes(f"FREQ 12 MHz\r", 'ascii'))       # Freq start at 12 MHz
         #self.tn.write(bytes(f"ENBR 1\r", 'ascii'))            # N output on
@@ -320,6 +321,25 @@ class SigGen():
         #self.tn.close()  
         pass
         
+    def enable_bnc(self):
+        '''Set the front BNC output to bnc_vrms and turn it on, as the discharge lock-in's
+        reference. It is a sine at the carrier frequency, up to 62.5 MHz, set apart from
+        the type N amplitude. Its DC offset is left alone. Warns if it doesn't read back.
+        '''
+        self.write(f"AMPL {self.bnc_vrms:g} RMS")    # into 50 ohm, twice this into 10 kohm
+        self.write("ENBL 1")
+        try:
+            on = int(self.query("ENBL?")) == 1
+            vrms = math.sqrt(50 * 1e-3 * 10**(float(self.query("AMPL?")) / 10))    # replies in dBm
+        except Exception as e:
+            print(f"Could not read back the signal generator BNC output: {e}")
+            return
+        if not on:
+            print("Signal generator BNC output is off, so the discharge lock-in has no reference. "
+                  "Is the frequency above 62.5 MHz?")
+        if not math.isclose(vrms, self.bnc_vrms, rel_tol=0.02):
+            print(f"Signal generator BNC set to {self.bnc_vrms:g} Vrms but reads back {vrms:.3f} Vrms")
+
     def set_freq(self, freq):
         '''Set RF frequency in MHz'''
         self.write(f"FREQ {freq} MHz")

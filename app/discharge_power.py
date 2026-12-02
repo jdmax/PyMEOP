@@ -2,8 +2,11 @@
 
 RF power delivered to the discharge cell, from an SR844 lock-in and a PWR-8GHS
 power sensor on a dual directional coupler between the Tomco amplifier and the
-matching box. The forward coupled wave goes to the sensor and to the lock-in's
-reference input, the reflected coupled wave to the lock-in's signal input.
+matching box. The forward coupled wave goes to the sensor, the reflected coupled
+wave to the lock-in's signal input, and the SG382's front BNC output to the lock-in's
+reference input. The phase of M is then relative to the generator, not the forward
+wave, so a phase shift in the amplifier between calibration and operation rotates it.
+|Gamma| is nearly unaffected, only through E_d, but Im(Gamma) is.
 
   P_fwd    = P_sensor * K_fwd                    forward path calibration
   M        = (X + iY) / sqrt(P_carrier)          reflected amplitude over forward,

@@ -60,8 +60,12 @@ controls the discharge signal generator, including:
 
 **Discharge Power** measures the RF power delivered to the discharge cell. A dual
 directional coupler between the Tomco amplifier and the matching box sends the
-forward wave to the PWR-8GHS power sensor and to the SR844 lock-in's reference,
-and the reflected wave to the lock-in's signal input. The tab reads both through
+forward wave to the PWR-8GHS power sensor and the reflected wave to the SR844
+lock-in's signal input. The lock-in's reference is the SG382's front BNC output, which
+PyMEOP turns on at startup at `siggen_bnc_vrms`. It is a sine, not TTL, and the
+signal generator's AM is on it too. With this reference a phase shift in the Tomco
+between calibration and operation rotates Γ: |Γ| and the powers are nearly
+unaffected, but Im Γ and the detuning direction can be off. The tab reads both through
 their IOCs (`discharge` section of `config.yaml`) and computes
 
 ```

@@ -4,6 +4,7 @@ settings:
     probe_ip: 129.57.36.81
     meter_ip: 129.57.37.92
     siggen_ip: 129.57.37.95    #91
+    siggen_bnc_vrms: 0.35       # Vrms into 50 ohm (1 Vpp; 2 Vpp into 10 kohm), front BNC, reference for the SR844
     lockin_ip: 129.57.37.101
     lockin_tc_stepped: 0.003    # s, lock-in time constant set at startup
     lockin_slope_stepped: 12    # dB/oct, lock-in filter slope set at startup: 6, 12, 18 or 24
@@ -59,8 +60,8 @@ laser:
     wave_pv: 'TGT:MEOP:WaveTune_VC'      # wavelength tune, 0-5 V, set on its own
     shutter_closed: 5.0         # V that closes the shutter, 0 or 5; open is the other
 
-# Discharge Power tab: RF power into the discharge from the SR844 lock-in (forward
-# coupled wave as reference, reflected as signal) and the PWR-8GHS sensor on the
+# Discharge Power tab: RF power into the discharge from the SR844 lock-in (SG382
+# front BNC as reference, reflected coupled wave as signal) and the PWR-8GHS sensor on the
 # forward coupled port. lockin and sensor are the IOC channels with the prefix; the
 # tab uses their _X, _Y, _R, _Theta, _Freq, _Unlock, _Overload, _Sens, _TC and
 # _Freq, _Temp PVs, which are also added to the Slow Controls tab and log.
