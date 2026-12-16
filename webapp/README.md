@@ -267,6 +267,25 @@ browser.
   *Voigt* on *Quadratic* refits any scan not already stored exactly that way.
   It rides along as `&base=1` or `&base=2`.
 
+**Widths** beside that picks whether the two peaks share one width:
+
+- **As recorded**: each scan's fit with the width mode the DAQ used.
+- **Equal**: both peaks with one gaussian σ and, for Voigt, one Lorentzian γ.
+- **Free**: each peak with its own widths.
+
+Equal and Free refit the scans the DAQ fit the other way, and combine with **Fit**,
+**Baseline** and the fit range. A scan refit for another reason under As recorded
+keeps the width mode it was recorded with. The page opens on `equal_peak_widths`
+from `config.yaml`, so on **Equal** unless the config says false; the choice rides
+along in the address bar (`&widths=equal`, `free` or `recorded`, always written so
+a link means the same after a config change) and is not remembered by the
+browser, so a config change is never hidden by an old choice.
+
+The DAQ writes `equal_widths: true` or `false` into every scan. Files from before
+it did carry no marker and were fit with free widths, so with Equal the default,
+older runs are refit when first opened. Their recorded r₀ came from free width
+fits; read polarization off them with an r₀ taken under the same width mode.
+
 **Fit range** limits the fit to part of each scan. Below the scan plot, set
 **Drag to** to **Set fit range** and drag across the scan: every scan is refit
 using only the points with x in that range, in the chosen shape and baseline. The
@@ -286,7 +305,7 @@ own fits run without one.
 
 Refitting changes the peak heights but not the r₀ recorded with each scan, which
 came from heights under the DAQ's own fit. To read polarization off a refit, type
-an r₀ measured with the same shape, baseline and range.
+an r₀ measured with the same shape, baseline, widths and range.
 
 ## Polarization and r₀
 
@@ -332,7 +351,8 @@ The peak parameters come first: position, σ and height for peak 1, then peak 2,
 and for a Voigt fit each peak's Lorentzian half width γ after those six. The
 baseline polynomial's coefficients follow, highest power first, so a gaussian fit
 records eight or nine parameters and a Voigt fit ten or eleven. The height is the
-peak's height at its centre in either shape.
+peak's height at its centre in either shape. With equal widths the shared σ (and γ)
+is written into both peaks' places, so the layout is the same either way.
 
 Three forms are therefore readable, and the browser tells them apart by what the
 event file records rather than by counting parameters:
@@ -380,15 +400,17 @@ The API, should anything else want it:
 Every `GET` route but `/api/folders` takes `?dir=<folder>` to work in a folder other
 than the default. The two scan routes also take `?shape=gauss` or `?shape=voigt` to
 return every scan's fit in that shape, `?base=1` or `?base=2` for every scan on a
-straight or quadratic baseline, and `?range=lo,hi` for fits over only the points
-with x in that range, refitting as needed; left off, or `recorded`, they return
-the fits as stored.
+straight or quadratic baseline, `?widths=equal` or `?widths=free` for every scan
+with shared or separate peak widths, and `?range=lo,hi` for fits over only the
+points with x in that range, refitting as needed; left off, or `recorded`, they
+return the fits as stored. `/api/files` also returns `default_widths`, `equal` or
+`free` from `equal_peak_widths` in `config.yaml`, which the page opens on.
 
 | Route | Returns |
 |---|---|
 | `GET /api/files` | every event file with scan count, duration and size |
 | `GET /api/progress` | how far the server has got reading the folder: `loading`, `done`/`total` files and `bytes_done`/`bytes_total` |
-| `GET /api/refitting` | the refits under way, each with its file `name`, `profile`, `base`, `range` and `done`/`total` scans |
+| `GET /api/refitting` | the refits under way, each with its file `name`, `profile`, `base`, `widths`, `range` and `done`/`total` scans |
 | `GET /api/folders?path=<folder>` | a folder's subfolders, each with its event file count, for the picker |
 | `GET /api/version` | a fingerprint of the data directory that changes on any write; cheap enough to poll |
 | `GET /api/file/<name>` | the file plus a summary of each scan |

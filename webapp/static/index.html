@@ -41,6 +41,14 @@
       <option value="2">Quadratic</option>
     </select>
   </label>
+  <label class="field" title="Widths of the two peaks. As recorded is each scan's fit as the DAQ stored it. Equal gives both peaks one gaussian width and, for Voigt, one Lorentzian width; Free fits each peak its own. Either refits here any scan the DAQ fit the other way. Opens on equal_peak_widths from config.yaml.">
+    <span>Widths</span>
+    <select id="widths">
+      <option value="recorded">As recorded</option>
+      <option value="equal">Equal</option>
+      <option value="free">Free</option>
+    </select>
+  </label>
   <label class="field" title="Ratio of the two peak heights at zero polarization, used to scale P. Left empty, each scan uses the r0 the DAQ recorded with it; a value typed here, or set from a relaxation fit with its r0 for P-infinity = 0 button, is used for every scan instead.">
     <span>r<sub>0</sub></span>
     <input id="r0" type="number" step="any" placeholder="from file" inputmode="decimal">

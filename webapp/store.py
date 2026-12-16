@@ -8,8 +8,8 @@ can throw away. It holds three things:
     straight from the database without parsing any files;
   - for each file path, the size and time it had when last read, so only files
     that changed are looked at again;
-  - every refit the browser has asked for, so a view in another shape, baseline
-    or fit range is fit once and kept, across server restarts.
+  - every refit the browser has asked for, so a view in another shape, baseline,
+    width mode or fit range is fit once and kept, across server restarts.
 
 Runs are known by the timestamp in their name and a hash of their first line,
 not by their path. The DAQ renames a file when it closes a run, and a run may be
@@ -36,7 +36,7 @@ import numpy as np
 from webapp import dataset
 
 # bump when the stored summaries or refit results change shape or meaning
-CACHE_VERSION = 1
+CACHE_VERSION = 2
 
 # scans sent to a fitting process at a time; the fits within a run go in order,
 # each seeded from the last, so a run is fit chunk by chunk, saved as it goes
@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS files (
     mtime_ns INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS refits (
     run_key TEXT NOT NULL,
-    view TEXT NOT NULL,           -- shape, baseline, range and fitter version
+    view TEXT NOT NULL,           -- shape, baseline, range, widths and fitter version
     idx INTEGER NOT NULL,
     start_stamp REAL,
     result TEXT,                  -- the refit, json; NULL keeps the stored fit
@@ -99,7 +99,7 @@ def fit_scans(tasks, seed, time_limit):
     Args:
         tasks: Per scan, ('keep', seed or None) for a scan whose stored fit is
             kept, with the seed it gives the next fit if its fit was good, or
-            ('fit', x, y, profile, base_deg) for one to refit
+            ('fit', x, y, profile, base_deg, equal_widths) for one to refit
         seed: Parameters of the last good fit before the stretch, or None
         time_limit: Seconds one fit may take before it is given up
     Returns:
@@ -114,11 +114,11 @@ def fit_scans(tasks, seed, time_limit):
                 seed = task[1]
             out.append((None, seed))
             continue
-        _, x, y, profile, base_deg = task
-        b = scanfit.ScanFitter(base_deg, profile, time_limit).fit(x, y, seed)
+        _, x, y, profile, base_deg, equal_widths = task
+        b = scanfit.ScanFitter(base_deg, profile, time_limit, equal_widths).fit(x, y, seed)
         res = {'pf': plain(b['pf']), 'pstd': plain(b.get('pstd')), 'pcov': plain(b.get('pcov')),
                'ok': bool(b['ok']), 'message': b['message'], 'x_ref': float(b['x_ref']),
-               'base_deg': base_deg, 'profile': profile}
+               'base_deg': base_deg, 'profile': profile, 'equal_widths': bool(equal_widths)}
         if res['ok']:
             seed = res['pf']
         out.append((res, seed))
@@ -284,11 +284,15 @@ class Store:
 
     # ---------------- refits ----------------
 
-    def view_key(self, profile, base, xrange):
-        return '%s|%s|%s|%s' % (profile or '-', base or '-',
-                                '%r,%r' % xrange if xrange else '-', self.fit_version)
+    def view_key(self, profile, base, xrange, widths=None):
+        '''The cache's name for a view; every choice that changes a fit is in it,
+        so equal and free width refits are kept apart'''
 
-    def refits(self, run, profile, base, xrange):
+        w = '-' if widths is None else ('equal' if widths else 'free')
+        return '%s|%s|%s|%s|%s' % (profile or '-', base or '-',
+                                   '%r,%r' % xrange if xrange else '-', w, self.fit_version)
+
+    def refits(self, run, profile, base, xrange, widths=None):
         '''Each scan's refit for a view, fitting any not yet in the cache.
 
         Follows the DAQ: scans in order, each seeded from the last good fit
@@ -301,11 +305,13 @@ class Store:
             profile: 'gauss' or 'voigt', or None to keep each scan's own
             base: Baseline degree 1 or 2, or None to keep each scan's own
             xrange: (lo, hi) to fit only the points with x in that range, or None
+            widths: True for equal peak widths, False for free, or None to
+                keep each scan's own
         Returns:
             Per scan, (result or None to keep the stored fit, summary json or None)
         '''
 
-        view = self.view_key(profile, base, xrange)
+        view = self.view_key(profile, base, xrange, widths)
         scans = run.scans()
         db = self.db()
         with self.lock((run.key, view)):
@@ -324,14 +330,14 @@ class Store:
             if n == len(scans):
                 return out
 
-            prog = {'name': run.name, 'profile': profile, 'base': base,
+            prog = {'name': run.name, 'profile': profile, 'base': base, 'widths': widths,
                     'range': list(xrange) if xrange else None, 'done': 0, 'total': len(scans) - n}
             with self._guard:
                 self._progress[(run.key, view)] = prog
             try:
                 for i in range(n, len(scans), FIT_CHUNK):
                     events = [run.load(s) for s in scans[i:i + FIT_CHUNK]]
-                    fits = self._fit(self._tasks(events, profile, base, xrange), seed)
+                    fits = self._fit(self._tasks(events, profile, base, xrange, widths), seed)
                     rows = []
                     for ev, (res, seed) in zip(events, fits):
                         summary = None
@@ -351,8 +357,13 @@ class Store:
             return out
 
     @staticmethod
-    def _tasks(events, profile, base, xrange):
-        '''What fit_scans() is to do with each scan'''
+    def _tasks(events, profile, base, xrange, widths=None):
+        '''What fit_scans() is to do with each scan.
+
+        A choice left as None keeps each scan's own, so a scan refit for some
+        other reason keeps the width mode it was recorded with. False is a real
+        width choice, hence the is None tests throughout.
+        '''
 
         fitting = dataset.scanfit()
         tasks = []
@@ -360,15 +371,21 @@ class Store:
             inside = ev.in_range(xrange) if xrange else None
             if ((profile is None or ev.profile == profile)
                     and (base is None or ev.base_deg == base)
+                    and (widths is None or ev.equal_widths == widths)
                     and (inside is None or inside.all())
                     and len(ev.pf) >= ev.n_peak + 2):
                 tasks.append(('keep', [float(p) for p in ev.pf] if ev.fit_ok is not False else None))
             else:
-                shape = profile or ev.profile
-                base_deg = base or (ev.base_deg if ev.base_deg in fitting.BASELINE_DEGREES
-                                    else fitting.DEFAULT_BASELINE_DEGREE)
+                shape = ev.profile if profile is None else profile
+                if base is not None:
+                    base_deg = base
+                elif ev.base_deg in fitting.BASELINE_DEGREES:
+                    base_deg = ev.base_deg
+                else:
+                    base_deg = fitting.DEFAULT_BASELINE_DEGREE
+                equal = ev.equal_widths if widths is None else widths
                 x, y = (ev.x, ev.rs) if inside is None else (ev.x[inside], ev.rs[inside])
-                tasks.append(('fit', x, y, shape, base_deg))
+                tasks.append(('fit', x, y, shape, base_deg, equal))
         return tasks
 
     def _fit(self, tasks, seed):
@@ -444,7 +461,7 @@ class StoredRun:
                       'duration': dataset.finite(stop - start) if start and stop else None})
         return d
 
-    def view(self, shape, base, xrange):
+    def view(self, shape, base, xrange, widths=None):
         '''Per scan, (refit result or None, summary json) for a view'''
 
         if shape not in dataset.SHAPES:
@@ -452,13 +469,14 @@ class StoredRun:
                              % (shape, ', '.join(dataset.SHAPES)))
         base = dataset.baseline_choice(base)
         xrange = dataset.range_choice(xrange)
+        widths = dataset.widths_choice(widths)
         scans = self.scans()
-        if shape == 'recorded' and base is None and xrange is None:
+        if shape == 'recorded' and base is None and xrange is None and widths is None:
             return [(None, s[4]) for s in scans]
-        fits = self.store.refits(self, None if shape == 'recorded' else shape, base, xrange)
+        fits = self.store.refits(self, None if shape == 'recorded' else shape, base, xrange, widths)
         return [(res, s[4] if summary is None else summary) for s, (res, summary) in zip(scans, fits)]
 
-    def detail(self, shape='recorded', base=None, xrange=None):
+    def detail(self, shape='recorded', base=None, xrange=None, widths=None):
         '''The file list row plus a summary of every scan in the file'''
 
         d = self.info()
@@ -467,13 +485,15 @@ class StoredRun:
         d['base'] = dataset.baseline_choice(base)
         r = dataset.range_choice(xrange)
         d['range'] = list(r) if r else None
-        d['events'] = [json.loads(s) for _, s in self.view(shape, base, xrange)]
+        w = dataset.widths_choice(widths)
+        d['widths'] = 'recorded' if w is None else ('equal' if w else 'free')
+        d['events'] = [json.loads(s) for _, s in self.view(shape, base, xrange, widths)]
         return d
 
-    def event(self, i, shape='recorded', base=None, xrange=None):
+    def event(self, i, shape='recorded', base=None, xrange=None, widths=None):
         '''Everything needed to draw one scan, or None if there is no such scan'''
 
-        view = self.view(shape, base, xrange)
+        view = self.view(shape, base, xrange, widths)
         scans = self.scans()
         if not 0 <= i < len(view):
             return None
