@@ -16,6 +16,8 @@ const state = {
   r0Source: null,    // how that r0 was set: 'typed', or 'fit' to zero a fit's P∞
   shape: 'recorded',  // peak shape shown: the DAQ's own fits, or every scan as 'gauss' or 'voigt'
   base: 'recorded',   // baseline shown: each scan's own, or every scan on '1' straight or '2' quadratic
+  widths: null,       // peak widths shown: 'recorded', 'equal' or 'free'; null until the
+                      // server's default is known, when the address bar names none
   range: null,        // [lo, hi] x of each scan to fit, or null for every point
   scanDragRange: false,  // dragging on the scan plot sets the fit range instead of zooming
   runCursorIdx: null,
@@ -31,12 +33,13 @@ const charts = { run: null, scan: null, resid: null };
 const el = (id) => document.getElementById(id);
 
 /* An API address in the folder this tab is looking at, for the fit shape,
-   baseline and range shown */
+   baseline, widths and range shown */
 function api(path) {
   const q = [];
   if (state.dir) q.push('dir=' + encodeURIComponent(state.dir));
   if (state.shape !== 'recorded') q.push('shape=' + state.shape);
   if (state.base !== 'recorded') q.push('base=' + state.base);
+  if (state.widths && state.widths !== 'recorded') q.push('widths=' + state.widths);
   if (state.range) q.push('range=' + state.range.join(','));
   if (!q.length) return 'api/' + path;
   return 'api/' + path + (path.indexOf('?') < 0 ? '?' : '&') + q.join('&');
@@ -121,6 +124,7 @@ PEAK_PARAM_NAMES.voigt = PEAK_PARAM_NAMES.gauss.concat(['Peak 1 γ', 'Peak 2 γ'
 
 const SHAPE_NAMES = { gauss: 'Gaussian', voigt: 'Voigt' };
 const BASE_NAMES = { 1: 'straight', 2: 'quadratic' };  // baseline polynomial degrees
+const WIDTH_NAMES = { recorded: 'As recorded', equal: 'Equal', free: 'Free' };  // peak widths
 
 /* Names for the baseline coefficients, which are the parameters after the peak
    ones, highest power first. A straight baseline has two of them and a
@@ -1419,7 +1423,8 @@ function renderFitPanel() {
       : 'This scan has no stored fit.';
   } else {
     const base = nBase > 2 ? 'a quadratic baseline' : 'a straight baseline';
-    text = (ev.profile === 'voigt' ? 'Two Voigt profiles on ' : 'Two gaussians on ') + base +
+    text = (ev.profile === 'voigt' ? 'Two Voigt profiles' : 'Two gaussians') +
+      (ev.equal_widths ? ' sharing one width' : ', each with its own width,') + ' on ' + base +
       (referenced ? ' referenced to mid scan.'
         : ' in raw current (written before the baseline was referenced to mid scan).');
     if (ev.refit) {
@@ -1427,6 +1432,7 @@ function renderFitPanel() {
       const wasBase = BASE_NAMES[was.base_deg];
       text += ' Refit here: the DAQ stored ' +
         (was.profile === 'voigt' ? 'two Voigt profiles' : 'two gaussians') +
+        (was.equal_widths ? ' with equal widths' : ' with free widths') +
         (wasBase ? ' on a ' + wasBase + ' baseline' : '') + ' for this scan.';
       if (state.r0 === null && ev.r0) {
         text += ' Its recorded r₀ comes from heights under the DAQ\'s fit; type an r₀ taken ' +
@@ -1545,7 +1551,8 @@ function readHash() {
   const scan = parseInt(h.get('scan'), 10);
   const plot = (h.get('plot') || '').split(',').filter((v) => v);
   return { dir: h.get('dir'), file: file || null, scan: isFinite(scan) ? scan - 1 : 0, plot: plot,
-           shape: h.get('shape'), base: h.get('base'), range: parseRange(h.get('range')) };
+           shape: h.get('shape'), base: h.get('base'), widths: h.get('widths'),
+           range: parseRange(h.get('range')) };
 }
 
 /* A fit range from the address bar, 'lo,hi', or null if it is not one */
@@ -1565,6 +1572,9 @@ function writeHash() {
   if (tl.stamps.size > 1) h += '&plot=' + Array.from(tl.stamps).sort().join(',');
   if (state.shape !== 'recorded') h += '&shape=' + state.shape;
   if (state.base !== 'recorded') h += '&base=' + state.base;
+  // always written, as recorded too: the default comes from the config, so a
+  // link that left it out could mean something else once the config changes
+  if (state.widths) h += '&widths=' + state.widths;
   if (state.range) h += '&range=' + state.range.join(',');
   if (location.hash.replace(/^#/, '') !== h) {
     history.replaceState(null, '', '#' + h);
@@ -1590,6 +1600,7 @@ function describeRefits(refits) {
   const r = refits[0];
   const how = [r.profile ? SHAPE_NAMES[r.profile] : null,
                r.base ? BASE_NAMES[r.base] + ' baseline' : null,
+               r.widths === true ? 'equal widths' : r.widths === false ? 'free widths' : null,
                r.range ? 'x ' + fmt(r.range[0], 6) + ' to ' + fmt(r.range[1], 6) : null]
     .filter((v) => v).join(', ');
   return 'Refitting ' + r.name + (how ? ' (' + how + ')' : '') + ' · ' + count;
@@ -1621,7 +1632,8 @@ function refitEnded() {
 }
 
 async function getJSON(url) {
-  const refit = /[?&](shape|base|range)=/.test(url);
+  // only a run's own routes refit; the others carry the choices along unused
+  const refit = /^api\/file\//.test(url) && /[?&](shape|base|widths|range)=/.test(url);
   if (refit) refitStarted();
   try {
     const res = await fetch(url);
@@ -1718,6 +1730,9 @@ async function loadFiles() {
   }
   // the default folder picked by its path is still the default
   if (data.data_dir === data.default_dir) state.dir = null;
+  // widths the address bar did not name start from the config's, before any
+  // run is fetched, so none is fetched twice
+  if (!state.widths) showFit(state.shape, state.base, data.default_widths || 'equal');
   saveDir();
   state.files = data.files;
   state.version = data.version;
@@ -2118,8 +2133,12 @@ function wire() {
     if (btn) zeroPInf(btn.dataset.zero).catch(showError);
   });
 
-  el('shape').addEventListener('change', () => setFit(el('shape').value, state.base).catch(showError));
-  el('base').addEventListener('change', () => setFit(state.shape, el('base').value).catch(showError));
+  el('shape').addEventListener('change', () =>
+    setFit(el('shape').value, state.base, state.widths).catch(showError));
+  el('base').addEventListener('change', () =>
+    setFit(state.shape, el('base').value, state.widths).catch(showError));
+  el('widths').addEventListener('change', () =>
+    setFit(state.shape, state.base, el('widths').value).catch(showError));
   el('scanZoom').addEventListener('click', () => { state.scanDragRange = false; drawScanChart(); updateRangeBar(); });
   el('scanRange').addEventListener('click', () => { state.scanDragRange = true; drawScanChart(); updateRangeBar(); });
   el('fullRange').addEventListener('click', () => setRange(null).catch(showError));
@@ -2189,12 +2208,13 @@ function showError(err) {
     String(err.message || err) + '</p>';
 }
 
-/* Show every scan's fit in another shape or on another baseline. The server
-   refits whatever the DAQ stored some other way, which is slow the first time
-   for a long run, so say so while it works. Everything fetched for the old
-   choice is dropped. */
-async function setFit(shape, base) {
-  showFit(shape, base);
+/* Show every scan's fit in another shape, on another baseline or with other
+   peak widths. The server refits whatever the DAQ stored some other way, which
+   is slow the first time for a long run, so say so while it works. Everything
+   fetched for the old choice is dropped. The widths are not remembered by the
+   browser: they start from the config, which an old choice would hide. */
+async function setFit(shape, base, widths) {
+  showFit(shape, base, widths);
   try {
     localStorage.setItem('pymeop-shape', state.shape);
     localStorage.setItem('pymeop-base', state.base);
@@ -2220,12 +2240,16 @@ async function refetchFits() {
   if (await loadTimeline()) drawTimeline({ keepZoom: true });
 }
 
-/* Set the shape and baseline choices, anything unknown meaning as recorded */
-function showFit(shape, base) {
+/* Set the shape, baseline and widths choices, anything unknown meaning as
+   recorded; widths left null wait for the server's default */
+function showFit(shape, base, widths) {
   state.shape = SHAPE_NAMES[shape] ? shape : 'recorded';
   state.base = BASE_NAMES[base] ? String(base) : 'recorded';
+  state.widths = widths === null || widths === undefined ? null
+    : WIDTH_NAMES[widths] ? widths : 'recorded';
   el('shape').value = state.shape;
   el('base').value = state.base;
+  if (state.widths) el('widths').value = state.widths;
 }
 
 function initFit() {
@@ -2236,7 +2260,9 @@ function initFit() {
     if (!shape) shape = localStorage.getItem('pymeop-shape');
     if (!base) base = localStorage.getItem('pymeop-base');
   } catch (e) { /* private mode */ }
-  showFit(shape, base);
+  // the widths come from the address bar, else from the server's default once
+  // the file list brings it
+  showFit(shape, base, WIDTH_NAMES[hash.widths] ? hash.widths : null);
   state.range = hash.range;
 }
 

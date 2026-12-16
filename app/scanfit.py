@@ -16,6 +16,12 @@ sig is the gaussian sigma, gam the Lorentzian half width at half maximum, and
 hei the height of the peak at its centre, so the height ratio reads the same
 in both. The baseline coefficients come last, highest power first, about x_ref.
 
+With equal widths (the default) the two peaks share one gaussian sigma and,
+for Voigt, one Lorentzian gamma, as every line has the same shape in frequency
+(Nikiel et al., Eur. Phys. J. D 67, 200 (2013)). The optimizer then has one or
+two fewer free parameters, but the shared values are written into both slots,
+so the layout above, pf, pstd and pcov keep their full length either way.
+
 Nothing here touches Qt, so the data browser can refit scans with it.
 '''
 
@@ -25,6 +31,8 @@ import numpy as np
 from scipy import optimize
 from scipy.signal import find_peaks, peak_widths
 from scipy.special import voigt_profile
+
+from app.fitsettings import DEFAULT_EQUAL_WIDTHS  # True: both peaks share one width
 
 PROFILES = {'gauss': 'Gaussian', 'voigt': 'Voigt'}
 DEFAULT_PROFILE = 'gauss'
@@ -131,18 +139,37 @@ class ScanFitter():
         profile: 'gauss' or 'voigt'
         time_limit: Seconds one scan's fit may take, over all its starting
             points, before it gives up; None for no limit
+        equal_widths: True to give both peaks one gaussian sigma and, for
+            Voigt, one Lorentzian gamma; False to fit each peak its own
     '''
 
     def __init__(self, base_deg=DEFAULT_BASELINE_DEGREE, profile=DEFAULT_PROFILE,
-                 time_limit=None):
+                 time_limit=None, equal_widths=DEFAULT_EQUAL_WIDTHS):
         self.base_deg = base_deg
         self.profile = check_profile(profile)
         self.voigt = self.profile == 'voigt'
         self.n_peak = n_peak_pars(self.profile)
         self.n_pars = self.n_peak + base_deg + 1
+        self.equal_widths = bool(equal_widths)
+        self.expand = self.width_map()
         self.x_ref = 0.0
         self.time_limit = time_limit
         self.deadline = None
+
+    def width_map(self):
+        '''Matrix taking the free parameters to the full list, pf = expand @ q.
+
+        The identity for free widths. For equal widths, peak 2's width columns
+        are dropped and its rows copy peak 1's, so the optimizer never sees them.
+        '''
+
+        full = np.eye(self.n_pars)
+        if not self.equal_widths:
+            return full
+        tied = {4: 1, 7: 6} if self.voigt else {4: 1}  # peak 2's width: the peak 1 width it copies
+        for copy, source in tied.items():
+            full[copy, source] = 1
+        return np.delete(full, list(tied), axis=1)
 
     def fit(self, X, Y, seed=None):
         '''Fit scan data with two peaks on a straight or quadratic baseline.
@@ -223,16 +250,23 @@ class ScanFitter():
             FitTimeout if the fit runs past the deadline set by fit()
         '''
 
+        if self.equal_widths:  # a start from free widths, or the estimate, gets their mean
+            start = list(start)
+            for a, b in ((1, 4), (6, 7)) if self.voigt else ((1, 4),):
+                start[a] = start[b] = 0.5 * (start[a] + start[b])
         lower, upper = self.fit_bounds(start, x, span, dx)
         p0 = [float(np.clip(v, lo, hi)) for v, lo, hi in zip(start, lower, upper)]
+        free = self.expand.argmax(axis=0)  # where each free parameter sits in the full list
         try:
-            pf, pcov = optimize.curve_fit(  # x_scale='jac' since positions, widths and
-                self.timed_peaks, x, y, p0=p0, bounds=(lower, upper),  # amplitudes differ
-                x_scale='jac', max_nfev=2000)                  # by orders of magnitude
+            q, qcov = optimize.curve_fit(  # x_scale='jac' since positions, widths and
+                lambda x, *q: self.timed_peaks(x, *(self.expand @ q)), x, y,  # amplitudes
+                p0=np.take(p0, free), bounds=(np.take(lower, free), np.take(upper, free)),
+                x_scale='jac', max_nfev=2000)                  # differ by orders of magnitude
         except (RuntimeError, ValueError) as e:
             logging.info(f'Fit from {p0} did not converge: {e}')
             return None
 
+        pf, pcov = self.expand @ q, self.expand @ qcov @ self.expand.T
         pstd = np.sqrt(np.diag(pcov))
         ssr = float(np.sum((y - self.peaks(x, *pf)) ** 2))
         ok, message = self.check_fit(pf, pstd, ssr, x, y, (lower, upper))

@@ -569,7 +569,9 @@ class RunTab(QWidget):
             self.fit_status.setStyleSheet("color: #aa0000")
             return
 
-        self.fit_status.setText(f"{scanfit.PROFILES[event.profile]} fit good, R2 = {event.rsq:.4f}")
+        widths = 'equal widths' if event.equal_widths else 'free widths'
+        self.fit_status.setText(f"{scanfit.PROFILES[event.profile]} fit good, {widths}, "
+                                f"R2 = {event.rsq:.4f}")
         self.fit_status.setStyleSheet("color: #007700")
         self.last_good_pf = list(event.pf)    # starting point for the next scan's fit
 

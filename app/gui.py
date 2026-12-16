@@ -26,6 +26,7 @@ from app.classes import Event
 from app.instruments import ProbeLaser, WavelengthMeter, LockIn, SigGen
 from app import scanfit
 from app.scanfit import BASELINE_DEGREES, DEFAULT_BASELINE_DEGREE
+from app.fitsettings import equal_widths_setting
 
 
 class MainWindow(QMainWindow):
@@ -78,6 +79,7 @@ class MainWindow(QMainWindow):
         self.tab_widget.addTab(self.slow_tab, "Slow Controls")
 
         self.restore_session()
+        self.check_width_mode()  # after the restore, which can write to the fit status itself
 
         self.new_event()
         self.new_eventfile()
@@ -119,6 +121,7 @@ class MainWindow(QMainWindow):
             self.config_dict = yaml.load(f, Loader=yaml.FullLoader)
         self.settings = self.config_dict['settings']  # dict of settings
 
+        self.equal_widths = equal_widths_setting(self.settings)
         self.status_bar.showMessage(f"Loaded settings from {self.config_filename}.")
 
     def save_session(self):
@@ -133,6 +136,8 @@ class MainWindow(QMainWindow):
                         saved_dict[k].update({key: entry.text()})
                     elif isinstance(entry, QComboBox):
                         saved_dict[k].update({key: entry.currentData()})
+        # the zero amplitudes saved above were taken under this width mode
+        saved_dict['equal_widths'] = self.equal_widths
         with open('app/saved_session.yaml', 'w') as file:
             documents = yaml.dump(saved_dict, file)
 
@@ -140,6 +145,8 @@ class MainWindow(QMainWindow):
         '''Restore settings from previous session'''
         with open('app/saved_session.yaml') as f:  # Load settings from YAML files
             restore_dict = yaml.load(f, Loader=yaml.FullLoader)
+        # not a tab: taken out first, as an unknown key would end the restore below
+        self.session_equal_widths = (restore_dict or {}).pop('equal_widths', None)
 
         try:
             for k, e in restore_dict.items():
@@ -157,6 +164,19 @@ class MainWindow(QMainWindow):
                         print('Failed to import previous session.', ex)
         except Exception as ex:
             print('Failed to import previous session.', ex)
+
+    def check_width_mode(self):
+        '''Ask for new zero amplitudes if the restored ones were taken under
+        another peak width mode, or under one not recorded. The values are
+        kept, only flagged.'''
+
+        if getattr(self, 'session_equal_widths', None) is self.equal_widths:
+            return
+        mode = 'equal' if self.equal_widths else 'free'
+        self.run_tab.fit_status.setText(
+            f"Fitting with {mode} peak widths, and the saved zero amplitudes were not taken "
+            "that way. Set the zero amplitudes again.")
+        self.run_tab.fit_status.setStyleSheet("color: #aa6600")
 
     def new_event(self):
         '''Create new event instance'''
@@ -275,6 +295,9 @@ class Event():
         # Both are written with the baseline referenced to x_ref, see scanfit.parts().
         self.base_deg = self.baseline_degree()
         self.set_profile(self.line_shape())
+        # one width for both peaks, or each its own, as read from the config at
+        # startup; written to the event file with the fit, so the browser knows
+        self.equal_widths = parent.equal_widths
 
         try:
             self.p1_zero = float(parent.run_tab.zero1_edit.text())
@@ -338,7 +361,8 @@ class Event():
         self.fit_good = False
         self.fit_message = ''
 
-        best = scanfit.ScanFitter(self.base_deg, self.profile).fit(X, Y, seed)
+        best = scanfit.ScanFitter(self.base_deg, self.profile,
+                                  equal_widths=self.equal_widths).fit(X, Y, seed)
         self.x_ref = best['x_ref']
         self.fit_message = best['message']
         if best['pf'] is None:

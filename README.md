@@ -27,8 +27,9 @@ Each instrument is reached over the network at the address set in `config.yaml`:
 | `siggen_ip` | SRS SG380 signal generator driving the discharge |
 
 The same file sets the scan timing, the scan x axis (`current` or `wavelength`), the
-baseline under the peaks (`baseline_degree`: 1 straight, 2 quadratic), and the
-data and log directories.
+baseline under the peaks (`baseline_degree`: 1 straight, 2 quadratic), whether
+the two peaks share one width (`equal_peak_widths`: `true`, the default, or
+`false` to fit each its own), and the data and log directories.
 
 ## Using it
 
@@ -41,7 +42,12 @@ to locate the absorption lines and choose the scan range.
 **Run** does the measurement. Each scan steps the laser current over the peaks
 while reading the lock-in, then fits two peaks on a baseline (`app/scanfit.py`).
 The line shape is selectable: Gaussian for Doppler broadened lines at low pressure,
-or Voigt once pressure broadening is comparable, around 100 mbar. With peak height
+or Voigt once pressure broadening is comparable, around 100 mbar. By default both
+peaks share one width (one gaussian σ, and for Voigt one Lorentzian γ), as every
+line has the same shape in frequency; `equal_peak_widths: false` in `config.yaml`
+fits each peak its own width instead, which can suit scans where nonlinear laser
+tuning makes the lines differ in current. The setting is read at startup, shown in
+the fit status, and written into every scan (`equal_widths`). With peak height
 ratio `r` and the ratio `r0` measured with the gas unpolarized, the polarization is
 
 ```
@@ -49,7 +55,9 @@ P = (r/r0 - 1) / (r/r0 + 1)
 ```
 
 The zero amplitudes are taken from the latest scan, or averaged over a range of
-scans selected on the polarization history plot. The Run tab also
+scans selected on the polarization history plot. They depend on the fit, so take
+them again after changing the line shape or `equal_peak_widths`: the Run tab says
+so at startup when the saved zero amplitudes were taken under another width mode. The Run tab also
 controls the discharge signal generator, including:
 
 - a **Larmor drive**, which drives the discharge coil at the helium-3 Larmor

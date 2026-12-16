@@ -7,6 +7,7 @@ cache database, so files are read once and fits made once.
 """
 
 import copy
+import importlib
 import json
 import os
 import re
@@ -43,6 +44,29 @@ def data_dir():
         return os.path.realpath(os.path.join(ROOT, settings.get('event_dir', 'data')))
     except Exception:
         return os.path.realpath(os.path.join(ROOT, 'data'))
+
+
+def app_module(name):
+    '''One of the DAQ's own modules under app/, importable once the repository
+    root is on the path'''
+
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    return importlib.import_module('app.' + name)
+
+
+def default_equal_widths():
+    '''Whether the browser opens on equal peak widths: equal_peak_widths in
+    config.yaml, read as the DAQ reads it. A missing or unreadable config means
+    equal, the DAQ's own default.'''
+
+    fitsettings = app_module('fitsettings')
+    try:
+        with open(os.path.join(ROOT, 'config.yaml')) as f:
+            settings = yaml.safe_load(f)['settings']
+    except Exception:
+        return fitsettings.DEFAULT_EQUAL_WIDTHS
+    return fitsettings.equal_widths_setting(settings)
 
 
 def within(path, root):
@@ -187,6 +211,32 @@ def baseline_choice(base):
     return deg
 
 
+# How the two peaks' widths are fit: each scan as the DAQ fit it, or every scan
+# with one width shared or with each peak its own
+WIDTHS = ('recorded', 'equal', 'free')
+
+
+def widths_choice(value):
+    '''Equal widths asked for, or None to keep each scan's own.
+
+    Args:
+        value: 'equal' or 'free'; None, '' or 'recorded' for the width mode
+            each scan was stored with
+    Returns:
+        True for equal, False for free, None for as recorded
+    Raises:
+        ValueError for anything else
+    '''
+
+    if value is None or value in ('', 'recorded'):
+        return None
+    if value == 'equal':
+        return True
+    if value == 'free':
+        return False
+    raise ValueError('Unknown peak widths %r, expected one of %s' % (value, ', '.join(WIDTHS)))
+
+
 def range_choice(xrange):
     '''The x range to fit over, or None for every point of each scan.
 
@@ -225,10 +275,7 @@ def scanfit():
     needed, since it brings in scipy and a browser of gaussian fits can do
     without it'''
 
-    if ROOT not in sys.path:
-        sys.path.insert(0, ROOT)
-    from app import scanfit as module
-    return module
+    return app_module('scanfit')
 
 
 def fit_parts(x, pf, x_ref, referenced, profile='gauss'):
@@ -335,7 +382,10 @@ class Event:
         self.profile = raw.get('profile') if raw.get('profile') in PROFILES else 'gauss'
         self.n_peak = n_peak_pars(self.profile)
         self.refit = False  # True once the fit is the browser's own rather than the DAQ's
-        self.stored = None  # for a refit, the shape and baseline degree the DAQ fit with
+        self.stored = None  # for a refit, the shape, baseline degree and widths the DAQ fit with
+        # one width for both peaks; files from before the DAQ recorded it were
+        # all fit with free widths
+        self.equal_widths = raw.get('equal_widths') is True
         self.fit_range = None  # for a refit over part of the scan, the (lo, hi) x it used
         self.fit_ok = raw.get('fit_good')  # not in the oldest files
         self.fit_message = raw.get('fit_message')
@@ -418,7 +468,9 @@ class Event:
         '''
 
         e = copy.copy(self)
-        e.stored = {'profile': self.profile, 'base_deg': self.base_deg}
+        e.stored = {'profile': self.profile, 'base_deg': self.base_deg,
+                    'equal_widths': self.equal_widths}
+        e.equal_widths = bool(res['equal_widths'])
         e.profile, e.n_peak, e.refit = res['profile'], n_peak_pars(res['profile']), True
         e.fit_ok, e.fit_message = res['ok'], res['message']
         e.base_deg = res['base_deg']
@@ -456,6 +508,7 @@ class Event:
             'pstd': finite_list(self.pstd),
             'rsq': self.rsq,
             'profile': self.profile,
+            'equal_widths': self.equal_widths,
             'refit': self.refit,
             'fit_range': list(self.fit_range) if self.fit_range else None,
             'fit_ok': self.fit_ok,

@@ -104,6 +104,7 @@ class Handler(SimpleHTTPRequestHandler):
             # up as a changed version on the next poll rather than being missed
             version = LIBRARY.fingerprint(base)
             self.send_json({'data_dir': base, 'default_dir': dataset.data_dir(),
+                            'default_widths': 'equal' if dataset.default_equal_widths() else 'free',
                             'files': LIBRARY.index(base), 'version': version})
             return
 
@@ -125,7 +126,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json({'error': 'No such event file'}, status=404)
                 return
             self.send_json(run.detail(query.get('shape') or 'recorded', query.get('base'),
-                                      query.get('range')))
+                                      query.get('range'), query.get('widths')))
             return
 
         if len(parts) == 4 and parts[0] == 'file' and parts[2] == 'event':
@@ -137,7 +138,8 @@ class Handler(SimpleHTTPRequestHandler):
                 i = int(parts[3])
             except ValueError:
                 i = -1
-            event = run.event(i, query.get('shape') or 'recorded', query.get('base'), query.get('range'))
+            event = run.event(i, query.get('shape') or 'recorded', query.get('base'),
+                              query.get('range'), query.get('widths'))
             if event is None:
                 self.send_json({'error': 'No such scan in this file'}, status=404)
                 return
